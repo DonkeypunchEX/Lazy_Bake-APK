@@ -1,0 +1,317 @@
+#!/bin/bash
+# Simple APK Compiler Script
+# Requires: Java JDK, Android SDK, and aapt/dx/zipalign in PATH
+
+# Configuration
+APP_NAME="MyApp"
+PACKAGE_NAME="com.example.myapp"
+VERSION_CODE="1"
+VERSION_NAME="1.0"
+MIN_SDK="19"
+TARGET_SDK="30"
+
+# Directory structure
+SRC_DIR="src"
+RES_DIR="res"
+ASSETS_DIR="assets"
+LIB_DIR="libs"
+BUILD_DIR="build"
+GEN_DIR="gen"
+BIN_DIR="bin"
+
+# Android SDK paths (update these according to your setup)
+ANDROID_JAR="$HOME/Android/Sdk/platforms/android-30/android.jar"
+AAPT="$HOME/Android/Sdk/build-tools/30.0.3/aapt"
+DX="$HOME/Android/Sdk/build-tools/30.0.3/dx"
+ZIPALIGN="$HOME/Android/Sdk/build-tools/30.0.3/zipalign"
+APKSIGNER="$HOME/Android/Sdk/build-tools/30.0.3/apksigner"
+
+# Create directory structure
+setup_directories() {
+    echo "Setting up directories..."
+    mkdir -p $SRC_DIR/$PACKAGE_NAME
+    mkdir -p $RES_DIR/layout
+    mkdir -p $RES_DIR/values
+    mkdir -p $ASSETS_DIR
+    mkdir -p $LIB_DIR
+    mkdir -p $BUILD_DIR
+    mkdir -p $GEN_DIR
+    mkdir -p $BIN_DIR
+}
+
+# Generate AndroidManifest.xml
+generate_manifest() {
+    echo "Generating AndroidManifest.xml..."
+    cat > AndroidManifest.xml << EOF
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="$PACKAGE_NAME"
+    android:versionCode="$VERSION_CODE"
+    android:versionName="$VERSION_NAME">
+
+    <uses-sdk android:minSdkVersion="$MIN_SDK" android:targetSdkVersion="$TARGET_SDK" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@style/AppTheme">
+        
+        <activity
+            android:name=".MainActivity"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+EOF
+}
+
+# Generate basic resources
+generate_resources() {
+    echo "Generating resources..."
+    
+    # strings.xml
+    cat > $RES_DIR/values/strings.xml << EOF
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">$APP_NAME</string>
+    <string name="hello_world">Hello World!</string>
+</resources>
+EOF
+
+    # main layout
+    cat > $RES_DIR/layout/main.xml << EOF
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/hello_world"
+        android:textSize="24sp" />
+
+</LinearLayout>
+EOF
+}
+
+# Generate a basic MainActivity.java
+generate_main_activity() {
+    echo "Generating MainActivity.java..."
+    
+    # Create package directory
+    mkdir -p $SRC_DIR/$(echo $PACKAGE_NAME | tr '.' '/')
+    
+    cat > $SRC_DIR/$(echo $PACKAGE_NAME | tr '.' '/')/MainActivity.java << EOF
+package $PACKAGE_NAME;
+
+import android.app.Activity;
+import android.os.Bundle;
+
+public class MainActivity extends Activity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.main);
+    }
+}
+EOF
+}
+
+# Compile resources
+compile_resources() {
+    echo "Compiling resources..."
+    $AAPT package -f -m \
+        -J $GEN_DIR \
+        -M AndroidManifest.xml \
+        -S $RES_DIR \
+        -I $ANDROID_JAR \
+        -A $ASSETS_DIR \
+        --auto-add-overlay
+}
+
+# Compile Java code
+compile_java() {
+    echo "Compiling Java code..."
+    
+    # Find all Java files
+    find $SRC_DIR $GEN_DIR -name "*.java" > $BUILD_DIR/sources.list
+    
+    javac -d $BUILD_DIR \
+        -classpath "$ANDROID_JAR:$LIB_DIR/*" \
+        -sourcepath "$SRC_DIR:$GEN_DIR" \
+        @$BUILD_DIR/sources.list
+}
+
+# Convert to dex format
+convert_to_dex() {
+    echo "Converting to dex..."
+    $DX --dex --output=$BUILD_DIR/classes.dex $BUILD_DIR
+}
+
+# Create APK
+create_apk() {
+    echo "Creating APK..."
+    
+    # Create initial APK
+    $AAPT package -f -M AndroidManifest.xml \
+        -S $RES_DIR \
+        -A $ASSETS_DIR \
+        -I $ANDROID_JAR \
+        -F $BIN_DIR/$APP_NAME.unsigned.apk \
+        $BUILD_DIR
+    
+    # Add classes.dex to APK
+    cd $BUILD_DIR
+    $AAPT add ../$BIN_DIR/$APP_NAME.unsigned.apk classes.dex
+    cd ..
+    
+    # Add any libs
+    if [ -d "$LIB_DIR" ] && [ "$(ls -A $LIB_DIR)" ]; then
+        $AAPT add $BIN_DIR/$APP_NAME.unsigned.apk lib/*
+    fi
+}
+
+# Align and sign APK
+align_and_sign() {
+    echo "Aligning and signing APK..."
+    
+    # Align APK
+    $ZIPALIGN -f -v 4 \
+        $BIN_DIR/$APP_NAME.unsigned.apk \
+        $BIN_DIR/$APP_NAME.aligned.apk
+    
+    # Generate debug keystore if it doesn't exist
+    if [ ! -f debug.keystore ]; then
+        echo "Generating debug keystore..."
+        keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android \
+            -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US"
+    fi
+    
+    # Sign APK
+    $APKSIGNER sign \
+        --ks debug.keystore \
+        --ks-pass pass:android \
+        --key-pass pass:android \
+        --out $BIN_DIR/$APP_NAME.apk \
+        $BIN_DIR/$APP_NAME.aligned.apk
+    
+    # Verify signature
+    $APKSIGNER verify $BIN_DIR/$APP_NAME.apk
+}
+
+# Clean build
+clean() {
+    echo "Cleaning build..."
+    rm -rf $BUILD_DIR $GEN_DIR $BIN_DIR
+    rm -f AndroidManifest.xml
+}
+
+# Main build process
+build() {
+    echo "Building $APP_NAME..."
+    
+    # Clean previous build
+    clean
+    
+    # Setup
+    setup_directories
+    generate_manifest
+    generate_resources
+    generate_main_activity
+    
+    # Compile
+    compile_resources
+    compile_java
+    convert_to_dex
+    create_apk
+    align_and_sign
+    
+    echo ""
+    echo "Build complete!"
+    echo "APK location: $BIN_DIR/$APP_NAME.apk"
+}
+
+# Show usage
+usage() {
+    echo "Simple APK Compiler"
+    echo "Usage: $0 [command]"
+    echo ""
+    echo "Commands:"
+    echo "  build     Build the APK"
+    echo "  clean     Clean build files"
+    echo "  setup     Setup project structure"
+    echo "  help      Show this help"
+}
+
+# Main
+case "$1" in
+    "build")
+        build
+        ;;
+    "clean")
+        clean
+        ;;
+    "setup")
+        setup_directories
+        generate_manifest
+        generate_resources
+        generate_main_activity
+        echo "Project structure created!"
+        ;;
+    "help"|"")
+        usage
+        ;;
+    *)
+        echo "Unknown command: $1"
+        usage
+        exit 1
+        ;;
+esac# This is a basic workflow to help you get started with Actions
+
+name: CI
+
+# Controls when the workflow will run
+on:
+  # Triggers the workflow on push or pull request events but only for the "main" branch
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
+
+# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+jobs:
+  # This workflow contains a single job called "build"
+  build:
+    # The type of runner that the job will run on
+    runs-on: ubuntu-latest
+
+    # Steps represent a sequence of tasks that will be executed as part of the job
+    steps:
+      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
+      - uses: actions/checkout@v4
+
+      # Runs a single command using the runners shell
+      - name: Run a one-line script
+        run: echo Hello, world!
+
+      # Runs a set of commands using the runners shell
+      - name: Run a multi-line script
+        run: |
+          echo Add other actions to build,
+          echo test, and deploy your project.
